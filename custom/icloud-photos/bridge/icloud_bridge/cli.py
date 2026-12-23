@@ -40,14 +40,20 @@ def main(argv: list[str] | None = None) -> int:
     srv = sub.add_parser("serve")
     srv.add_argument("--host", default="0.0.0.0")
     srv.add_argument("--port", type=int, default=8080)
+    srv.add_argument("--mode", choices=["photos", "drive"], default="photos")
     args = ap.parse_args(argv)
 
     if args.cmd == "login":
         os.environ.setdefault("BRIDGE_TOKEN", "login-only")
         return login(config.load())
     import uvicorn
-    from .api import create_app
-    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+    if args.mode == "drive":
+        from .drive_api import create_drive_app
+        root_folder = os.environ.get("DRIVE_ROOT_FOLDER", "/")
+        uvicorn.run(create_drive_app(root_folder=root_folder), host=args.host, port=args.port, log_level="info")
+    else:
+        from .api import create_app
+        uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
     return 0
 
 

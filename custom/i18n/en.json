@@ -22,6 +22,24 @@
       "data_dir": "Data directory",
       "data_dir-tips": "Where the session and index are kept. Default data/icloud-photos."
     },
+    "iCloudDrive": {
+      "apple_id": "Apple ID",
+      "apple_id-tips": "Apple ID of the account that owns the iCloud Drive.",
+      "password": "Password",
+      "password-tips": "Needed on first sign-in or after the 30-day trust token expires. Saved in this storage if you keep it filled.",
+      "two_factor_code": "2FA code",
+      "two_factor_code-tips": "Step 2: save once with Apple ID + password, Apple sends a 6-digit code to your trusted device; fill it here and save again. Leave empty afterwards.",
+      "root_folder": "Mount sub-folder",
+      "root_folder-tips": "Folder inside iCloud Drive to mount, e.g. /icloud. Default / mounts the entire iCloud Drive.",
+      "china": "China mainland account",
+      "china-tips": "Tick if the Apple ID's region is China mainland (icloud.com.cn).",
+      "proxy": "Proxy",
+      "proxy-tips": "Proxy for the iCloud connection, e.g. socks5h://host:1080. Empty keeps the container's proxy settings.",
+      "read_only": "Read only",
+      "read_only-tips": "Refuse every write (upload, delete, rename, move, copy).",
+      "data_dir": "Data directory",
+      "data_dir-tips": "Where the session cookies and bridge log are kept. Default data/icloud-drive."
+    },
     "PixCake Cloud": {
       "token": "Token (JWT)",
       "token-tips": "Login JWT, about 345 characters starting with eyJ. Fill this, or leave it empty and fill Token V2 + Hardware UUID instead.",
@@ -78,6 +96,9 @@
     "iCloudPhotos": {
       "alert": "Sign-in takes two saves: Apple ID + password first, then the 6-digit 2FA code. Writes only touch albums created here; deleting archives a photo instead of removing it; Live Photos are read-only."
     },
+    "iCloudDrive": {
+      "alert": "iCloud Drive via pyicloud (unofficial web API). Sign-in takes two saves: Apple ID + password, then the 6-digit 2FA code. Apple's trust token expires about every 30 days and requires a fresh 2FA code then. Delete moves files to the iCloud trash. Set cache_expiration to -1 to always list live from iCloud."
+    },
     "PixCake Cloud": {
       "alert": "Reverse-engineered client API, not an official one. Paste a new token when it expires."
     },
@@ -90,6 +111,7 @@
   },
   "drivers": {
     "iCloudPhotos": "iCloud Photos",
+    "iCloudDrive": "iCloud Drive",
     "PixCake Cloud": "PixCake Cloud",
     "Immich": "Immich",
     "FnOSPhoto": "fnOS Photo"

@@ -22,6 +22,24 @@
       "data_dir": "数据目录",
       "data_dir-tips": "会话和索引的存放位置，默认 data/icloud-photos。"
     },
+    "iCloudDrive": {
+      "apple_id": "Apple ID",
+      "apple_id-tips": "iCloud 云盘所属的 Apple ID。",
+      "password": "密码",
+      "password-tips": "首次登录或约 30 天信任令牌过期时需要。填在这里会随本存储保存，用于自动续期。",
+      "two_factor_code": "两步验证码",
+      "two_factor_code-tips": "第二步：先填 Apple ID 和密码保存一次，Apple 会给你的受信任设备发 6 位验证码；把它填在这里再保存一次。成功后留空即可。",
+      "root_folder": "挂载子文件夹",
+      "root_folder-tips": "只挂载云盘里的某个子文件夹，如 /icloud；默认 / 挂载整个 iCloud 云盘。",
+      "china": "中国大陆账号",
+      "china-tips": "Apple ID 地区为中国大陆（icloud.com.cn）时勾选。",
+      "proxy": "代理",
+      "proxy-tips": "访问 iCloud 用的代理，如 socks5h://host:1080。留空则沿用容器的代理设置。",
+      "read_only": "只读模式",
+      "read_only-tips": "拒绝所有写操作（上传、删除、重命名、移动、复制）。",
+      "data_dir": "数据目录",
+      "data_dir-tips": "会话 Cookie 和 bridge 日志存放位置，默认 data/icloud-drive。"
+    },
     "PixCake Cloud": {
       "token": "令牌（JWT）",
       "token-tips": "登录 JWT，约 345 个字符，以 eyJ 开头。填这一项即可；不填则改填下面的 Token V2 和硬件 UUID。",
@@ -78,6 +96,9 @@
     "iCloudPhotos": {
       "alert": "登录要保存两次：先填 Apple ID 和密码，再填 Apple 发来的 6 位验证码。写入只会动本系统创建的相簿，删除只是归档不会真删，实况照片只读。"
     },
+    "iCloudDrive": {
+      "alert": "iCloud 云盘通过 pyicloud 网页接口驱动（非官方公开 API）。登录需保存两次：先填 Apple ID 和密码，再填 6 位验证码。苹果信任令牌约 30 天过期一次，届时需重新填验证码；删除会移入 iCloud 废纸篓可恢复。想每次列目录都实时拉云端请把缓存过期设为 -1。"
+    },
     "PixCake Cloud": {
       "alert": "接口是逆向得到的，不是官方公开 API。令牌过期后需要重新粘贴。"
     },
@@ -90,6 +111,7 @@
   },
   "drivers": {
     "iCloudPhotos": "iCloud 照片",
+    "iCloudDrive": "iCloud 云盘",
     "PixCake Cloud": "像素蛋糕云空间",
     "Immich": "Immich",
     "FnOSPhoto": "飞牛相册"

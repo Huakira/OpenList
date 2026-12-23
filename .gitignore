@@ -37,3 +37,4 @@ output/
 *.syso
 # copied by custom/build.sh from custom/icloud-photos/bridge
 drivers/icloud_photos/bridgefs/icloud_bridge/
+drivers/icloud_drive/bridgefs/icloud_bridge/

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the custom OpenList image: upstream + icloud_photos + pixcake + immich.
+# Build the custom OpenList image: upstream + icloud_photos + icloud_drive + pixcake + immich.
 #   custom/build.sh          # test, compile, build image
 #   custom/build.sh test     # only go test of the two drivers
 # Upgrading = merge the new upstream tag into this branch, set OPENLIST_VERSION, rerun
@@ -25,15 +25,18 @@ cd "$HERE"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 
 if [ -f "$BRIDGE_SRC/bridge/pyproject.toml" ]; then
-  rm -rf drivers/icloud_photos/bridgefs/icloud_bridge
-  cp -R "$BRIDGE_SRC/bridge/icloud_bridge" drivers/icloud_photos/bridgefs/icloud_bridge
-  find drivers/icloud_photos/bridgefs -name __pycache__ -type d -prune -exec rm -rf {} +
-  echo "embedded bridge from $BRIDGE_SRC"
-elif [ ! -d drivers/icloud_photos/bridgefs/icloud_bridge ]; then
+  for dst in drivers/icloud_photos/bridgefs drivers/icloud_drive/bridgefs; do
+    mkdir -p "$dst"
+    rm -rf "$dst/icloud_bridge"
+    cp -R "$BRIDGE_SRC/bridge/icloud_bridge" "$dst/icloud_bridge"
+    find "$dst" -name __pycache__ -type d -prune -exec rm -rf {} +
+  done
+  echo "embedded bridge from $BRIDGE_SRC (photos + drive)"
+elif [ ! -d drivers/icloud_photos/bridgefs/icloud_bridge ] || [ ! -d drivers/icloud_drive/bridgefs/icloud_bridge ]; then
   echo "warning: $BRIDGE_SRC/bridge not found; the binary will have no embedded bridge" >&2
 fi
 
-go test ./drivers/icloud_photos/ ./drivers/pixcake/ ./drivers/immich/ ./drivers/fnos_photo/
+go test ./drivers/icloud_photos/ ./drivers/icloud_drive/ ./drivers/pixcake/ ./drivers/immich/ ./drivers/fnos_photo/
 [ "${1:-}" = test ] && exit 0
 
 if [ ! -f public/dist/index.html ]; then

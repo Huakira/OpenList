@@ -46,6 +46,7 @@ import (
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/guangyapan"
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/halalcloud"
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/halalcloud_open"
+	_ "github.com/OpenListTeam/OpenList/v4/drivers/icloud_drive"
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/icloud_photos"
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/ilanzou"
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/immich"
