@@ -89,7 +89,7 @@ func objWithThumb(ctx context.Context, e entry, reqPath string) model.Obj {
 			IsFolder: e.IsDir,
 		},
 	}
-	if !e.IsDir && e.Status != "processing" {
+	if !e.IsDir && e.Status != "processing" && e.Status != "failed" {
 		o.Thumbnail = model.Thumbnail{Thumbnail: thumbURL(ctx, reqPath, e.Name)}
 	}
 	return o

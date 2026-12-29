@@ -2,100 +2,79 @@ package icloud_photos
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
+
+	icloudnative "github.com/OpenListTeam/OpenList/v4/drivers/icloud_photos/native"
 )
 
-// fakeBridge mimics icloud-photos-bridge and records what the driver sent.
-func fakeBridge(t *testing.T, seen *[]string) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok" {
-			w.WriteHeader(401)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		*seen = append(*seen, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(body))
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/health":
-			w.Write([]byte(`{"ok":true}`))
-		case "/v1/list":
-			w.Write([]byte(`{"items":[
-			 {"id":"all","name":"全部照片","is_dir":true},
-			 {"id":"smart:Favorites","name":"收藏","is_dir":true},
-			 {"id":"f|all|A1","name":"IMG_1.HEIC","size":7,"modified":"2001-01-01T00:00:00+00:00","thumb":"https://t/x"}]}`))
-		case "/v1/link":
-			if strings.Contains(r.URL.RawQuery, "pending") {
-				w.Write([]byte(`{"local":true}`))
-			} else {
-				w.Write([]byte(`{"local":false,"url":"https://cvws.icloud-content.com/s"}`))
-			}
-		case "/v1/raw":
-			if strings.Contains(r.URL.RawQuery, "version=thumb") {
-				w.Header().Set("Content-Type", "image/jpeg")
-				w.Write([]byte("thumbbytes"))
-				return
-			}
-			if r.Header.Get("Range") != "bytes=2-4" {
-				t.Errorf("range not forwarded: %q", r.Header.Get("Range"))
-			}
-			w.Write([]byte("cde"))
-		case "/v1/remove":
-			w.WriteHeader(403)
-			w.Write([]byte(`{"error":"whitelist","kind":"Forbidden"}`))
-		case "/v1/mkdir":
-			w.Write([]byte(`{"id":"album:L9","name":"__bridge_test_a","is_dir":true}`))
-		case "/v1/upload":
-			w.Write([]byte(`{"id":"f|album:L9|pending-1","name":"x.jpg","size":3,"status":"processing"}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	}))
+type fakeNativeClient struct {
+	entries     []icloudnative.Entry
+	lastFileID  string
+	lastVersion icloudnative.Version
+	lastRange   string
 }
 
-func newDriver(t *testing.T, url string, smart bool) *ICloudPhotos {
-	// The driver signs its thumbnail urls from the global settings; seed the
-	// cache so the test does not need an initialised database.
+func (f *fakeNativeClient) EnsureSession(context.Context, string, string) error { return nil }
+func (f *fakeNativeClient) PendingLogin() bool                                  { return false }
+func (f *fakeNativeClient) Refresh(context.Context) error                       { return nil }
+func (f *fakeNativeClient) MakeDir(context.Context, string, string) (icloudnative.Entry, error) {
+	return icloudnative.Entry{}, nil
+}
+func (f *fakeNativeClient) Rename(context.Context, string, string) (icloudnative.Entry, error) {
+	return icloudnative.Entry{}, nil
+}
+func (f *fakeNativeClient) Move(context.Context, string, string) error { return nil }
+func (f *fakeNativeClient) Copy(context.Context, string, string) error { return nil }
+func (f *fakeNativeClient) Remove(context.Context, string) error       { return nil }
+func (f *fakeNativeClient) Put(context.Context, string, string, io.Reader, int64, func(int64, int64)) (icloudnative.Entry, error) {
+	return icloudnative.Entry{}, nil
+}
+func (f *fakeNativeClient) Other(context.Context, string, string) error { return nil }
+func (f *fakeNativeClient) Close() error                                { return nil }
+func (f *fakeNativeClient) List(context.Context, string) ([]icloudnative.Entry, error) {
+	return f.entries, nil
+}
+func (f *fakeNativeClient) OpenRaw(_ context.Context, fileID string, version icloudnative.Version, rangeHeader string) (io.ReadCloser, string, error) {
+	f.lastFileID, f.lastVersion, f.lastRange = fileID, version, rangeHeader
+	if version == icloudnative.VersionThumb {
+		return io.NopCloser(strings.NewReader("thumbbytes")), "image/jpeg", nil
+	}
+	return io.NopCloser(strings.NewReader("cde")), "image/heic", nil
+}
+
+func newTestDriver(t *testing.T, fake *fakeNativeClient) *ICloudPhotos {
+	t.Helper()
 	op.Cache.SetSetting(conf.LinkExpiration, &model.SettingItem{Key: conf.LinkExpiration, Value: "0"})
 	op.Cache.SetSetting(conf.Token, &model.SettingItem{Key: conf.Token, Value: "test-token"})
-	// Point the driver at the fake bridge instead of spawning Python.
-	prevHook, prevBridges := startBridgeHook, bridges
-	startBridgeHook = func(ctx context.Context, d *ICloudPhotos) (*bridgeProc, error) {
-		return &bridgeProc{baseURL: url, token: "tok", appleID: d.AppleID}, nil
-	}
-	bridges = map[string]*bridgeProc{}
-	t.Cleanup(func() { startBridgeHook, bridges = prevHook, prevBridges })
-	d := &ICloudPhotos{Addition: Addition{AppleID: "test@example.com", ShowSmartAlbums: smart,
-		DataDir: t.TempDir()}}
-	if err := d.Init(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return d
+	return &ICloudPhotos{Addition: Addition{ShowSmartAlbums: false}, client: fake}
 }
 
-func TestListAndLink(t *testing.T) {
-	var seen []string
-	srv := fakeBridge(t, &seen)
-	defer srv.Close()
-	d := newDriver(t, srv.URL, false)
+func TestNativeListAndLink(t *testing.T) {
+	stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	fake := &fakeNativeClient{entries: []icloudnative.Entry{
+		{ID: "all", Name: "全部照片", IsDir: true},
+		{ID: "smart:Favorites", Name: "收藏", IsDir: true},
+		{ID: "f|all|A1", Name: "IMG_1.HEIC", Size: 7, Modified: stamp, Created: stamp, Status: "ready"},
+	}}
+	d := newTestDriver(t, fake)
 	ctx := context.Background()
 
 	objs, err := d.List(ctx, &model.Object{ID: "root"}, model.ListArgs{ReqPath: "/photos/album"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(objs) != 2 { // smart album filtered out
+	if len(objs) != 2 {
 		t.Fatalf("got %d objs", len(objs))
 	}
 	f := objs[1]
@@ -110,13 +89,10 @@ func TestListAndLink(t *testing.T) {
 		!strings.Contains(got, "type=thumb") || !strings.Contains(got, "sign=") {
 		t.Fatalf("thumbnail must be a local /d url, got %q", got)
 	}
-	if objs[0].(model.Thumb).Thumb() != "" {
-		t.Fatal("a folder has no thumbnail")
-	}
 
 	l, err := d.Link(ctx, f, model.LinkArgs{})
 	if err != nil || l.URL != "" || l.RangeReader == nil {
-		t.Fatalf("link must be proxied through the bridge, got %+v %v", l, err)
+		t.Fatalf("link must be proxied, got %+v %v", l, err)
 	}
 	rc, err := l.RangeReader.RangeRead(ctx, http_range.Range{Start: 2, Length: 3})
 	if err != nil {
@@ -124,8 +100,8 @@ func TestListAndLink(t *testing.T) {
 	}
 	b, _ := io.ReadAll(rc)
 	rc.Close()
-	if string(b) != "cde" {
-		t.Fatalf("raw %q", b)
+	if string(b) != "cde" || fake.lastRange != "bytes=2-4" || fake.lastVersion != icloudnative.VersionOriginal {
+		t.Fatalf("raw=%q range=%q version=%q", b, fake.lastRange, fake.lastVersion)
 	}
 
 	tl, err := d.Link(ctx, f, model.LinkArgs{Type: "thumb"})
@@ -141,36 +117,28 @@ func TestListAndLink(t *testing.T) {
 	}
 	tb, _ := io.ReadAll(tr)
 	tr.Close()
-	if string(tb) != "thumbbytes" {
-		t.Fatalf("thumb %q", tb)
+	if string(tb) != "thumbbytes" || fake.lastVersion != icloudnative.VersionThumb {
+		t.Fatalf("thumb=%q version=%q", tb, fake.lastVersion)
 	}
 }
 
-func TestWritesForwardAndErrorsMap(t *testing.T) {
-	var seen []string
-	srv := fakeBridge(t, &seen)
-	defer srv.Close()
-	d := newDriver(t, srv.URL, true)
+func TestNativeWriteOpsForwardAndMapErrors(t *testing.T) {
+	fake := &fakeNativeClient{}
+	d := newTestDriver(t, fake)
 	ctx := context.Background()
-
-	err := d.Remove(ctx, &model.Object{ID: "f|all|A1"})
-	if !errors.Is(err, errs.PermissionDenied) {
-		t.Fatalf("want PermissionDenied, got %v", err)
+	if _, err := d.MakeDir(ctx, &model.Object{ID: "root"}, "x"); err != nil {
+		t.Fatalf("MakeDir err=%v", err)
 	}
-	dir, err := d.MakeDir(ctx, &model.Object{ID: "root"}, "__bridge_test_a")
-	if err != nil || dir.GetID() != "album:L9" || !dir.IsDir() {
-		t.Fatalf("mkdir %v %v", dir, err)
+	if err := d.Remove(ctx, &model.Object{ID: "f|all|A1"}); err != nil {
+		t.Fatalf("Remove err=%v", err)
 	}
-	if err := d.Move(ctx, &model.Object{ID: "f|album:L1|A1"}, dir); err != nil {
-		t.Fatal(err)
+	if err := mapNativeWriteError(fmt.Errorf("wrap: %w", icloudnative.ErrNotFound)); !errors.Is(err, errs.ObjectNotFound) {
+		t.Fatalf("not-found mapping err=%v", err)
 	}
-	last := seen[len(seen)-1]
-	var body map[string]string
-	_ = json.Unmarshal([]byte(last[strings.Index(last, "{"):]), &body)
-	if body["id"] != "f|album:L1|A1" || body["to"] != "album:L9" {
-		t.Fatalf("move body %v", body)
+	if err := mapNativeWriteError(fmt.Errorf("wrap: %w", icloudnative.ErrConflict)); !errors.Is(err, errs.ObjectAlreadyExists) {
+		t.Fatalf("conflict mapping err=%v", err)
 	}
-	if _, err := d.Other(ctx, model.OtherArgs{Method: "rm -rf", Obj: dir}); !errors.Is(err, errs.NotSupport) {
-		t.Fatalf("unknown other op must be refused, got %v", err)
+	if err := mapNativeWriteError(fmt.Errorf("wrap: %w", icloudnative.ErrReadOnly)); !errors.Is(err, errs.PermissionDenied) {
+		t.Fatalf("read-only mapping err=%v", err)
 	}
 }

@@ -10,8 +10,7 @@
 # step needs Docker. The binary is copied into the official -aio image.
 # The frontend is the upstream prebuilt dist plus the labels and tips of our drivers
 # (custom/patch-frontend.py), because the panel reads them from its language pack.
-# The iCloud bridge (Python) is copied into drivers/icloud_photos/bridgefs first and
-# embedded in the binary, so the storage needs no second service.
+# iCloud Photos is native Go. iCloud Drive still uses the embedded Python bridge.
 set -euo pipefail
 OPENLIST_VERSION="${OPENLIST_VERSION:-v4.2.9}"
 FRONTEND_VERSION="${FRONTEND_VERSION:-$OPENLIST_VERSION}"
@@ -25,18 +24,17 @@ cd "$HERE"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 
 if [ -f "$BRIDGE_SRC/bridge/pyproject.toml" ]; then
-  for dst in drivers/icloud_photos/bridgefs drivers/icloud_drive/bridgefs; do
-    mkdir -p "$dst"
-    rm -rf "$dst/icloud_bridge"
-    cp -R "$BRIDGE_SRC/bridge/icloud_bridge" "$dst/icloud_bridge"
-    find "$dst" -name __pycache__ -type d -prune -exec rm -rf {} +
-  done
-  echo "embedded bridge from $BRIDGE_SRC (photos + drive)"
-elif [ ! -d drivers/icloud_photos/bridgefs/icloud_bridge ] || [ ! -d drivers/icloud_drive/bridgefs/icloud_bridge ]; then
+  dst=drivers/icloud_drive/bridgefs
+  mkdir -p "$dst"
+  rm -rf "$dst/icloud_bridge"
+  cp -R "$BRIDGE_SRC/bridge/icloud_bridge" "$dst/icloud_bridge"
+  find "$dst" -name __pycache__ -type d -prune -exec rm -rf {} +
+  echo "embedded bridge from $BRIDGE_SRC (drive)"
+elif [ ! -d drivers/icloud_drive/bridgefs/icloud_bridge ]; then
   echo "warning: $BRIDGE_SRC/bridge not found; the binary will have no embedded bridge" >&2
 fi
 
-go test ./drivers/icloud_photos/ ./drivers/icloud_drive/ ./drivers/pixcake/ ./drivers/immich/ ./drivers/fnos_photo/
+go test ./drivers/icloud_photos/... ./drivers/icloud_drive/ ./drivers/pixcake/ ./drivers/immich/ ./drivers/fnos_photo/
 [ "${1:-}" = test ] && exit 0
 
 if [ ! -f public/dist/index.html ]; then
