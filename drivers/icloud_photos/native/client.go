@@ -23,13 +23,15 @@ import (
 
 // Client owns the authenticated iCloud session, local index and HTTP transport.
 type Client struct {
-	cfg     Config
-	http    *http.Client
-	auth    *authState
-	index   *Index
-	backend photoBackend
-	write   *clientWriteState
-	mu      sync.RWMutex
+	cfg       Config
+	http      *http.Client
+	auth      *authState
+	index     *Index
+	backend   photoBackend
+	write     *clientWriteState
+	mu        sync.RWMutex
+	freshMu   sync.Mutex
+	lastFresh time.Time
 }
 
 func New(cfg Config) (*Client, error) {
@@ -60,7 +62,7 @@ func New(cfg Config) (*Client, error) {
 		index: idx,
 	}
 	c.auth = newAuthState(c)
-	c.backend = &cloudKitBackend{client: c}
+	c.backend = &cloudKitBackend{client: c, assets: make(map[string]cachedAsset)}
 	return c, nil
 }
 
@@ -197,14 +199,24 @@ func (c *Client) Refresh(ctx context.Context) error {
 }
 
 func (c *Client) ensureFresh(ctx context.Context) error {
+	c.freshMu.Lock()
+	defer c.freshMu.Unlock()
+	if !c.lastFresh.IsZero() && time.Since(c.lastFresh) < time.Minute {
+		return nil
+	}
 	token, err := c.backend.ChangeToken(ctx)
 	if err == nil && token != "" {
 		stored, _ := c.index.GetMeta("sync_token")
 		if stored == token {
+			c.lastFresh = time.Now()
 			return nil
 		}
 	}
-	return c.Refresh(ctx)
+	if err := c.Refresh(ctx); err != nil {
+		return err
+	}
+	c.lastFresh = time.Now()
+	return nil
 }
 
 func (c *Client) Close() error {
@@ -225,6 +237,8 @@ func (c *Client) doTextJSON(ctx context.Context, method, rawURL string, body, ou
 }
 
 func (c *Client) do(ctx context.Context, method, rawURL string, body, out any, contentType string) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

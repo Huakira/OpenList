@@ -99,6 +99,15 @@ type ckQuery struct {
 	ContinuationMarker *string `json:"continuationMarker,omitempty"`
 }
 
+type ckLookupDescriptor struct {
+	RecordName string `json:"recordName"`
+}
+
+type ckLookupRequest struct {
+	Records []ckLookupDescriptor `json:"records"`
+	ZoneID  ckZone               `json:"zoneID"`
+}
+
 type ckResponse struct {
 	Records            []ckRecord `json:"records"`
 	ContinuationMarker string     `json:"continuationMarker"`
@@ -159,7 +168,7 @@ func (b *cloudKitBackend) primaryZone() ckZone {
 	return z
 }
 
-func (b *cloudKitBackend) queryURL(ctx context.Context) (string, error) {
+func (b *cloudKitBackend) recordsURL(ctx context.Context, operation string) (string, error) {
 	endpoint, err := b.serviceEndpoint(ctx)
 	if err != nil {
 		return "", err
@@ -172,7 +181,7 @@ func (b *cloudKitBackend) queryURL(ctx context.Context) (string, error) {
 	if endpoint == "" {
 		return "", errors.New("iCloud Photos service endpoint is empty")
 	}
-	u, err := url.Parse(endpoint + "/records/query")
+	u, err := url.Parse(endpoint + "/records/" + operation)
 	if err != nil {
 		return "", fmt.Errorf("iCloud Photos service endpoint: %w", err)
 	}
@@ -188,6 +197,10 @@ func (b *cloudKitBackend) queryURL(ctx context.Context) (string, error) {
 	return u.String(), nil
 }
 
+func (b *cloudKitBackend) queryURL(ctx context.Context) (string, error) {
+	return b.recordsURL(ctx, "query")
+}
+
 func stringValue(v string) ckValue { return ckValue{Type: "STRING", Value: v} }
 func intValue(v int64) ckValue     { return ckValue{Type: "INT64", Value: v} }
 
@@ -201,6 +214,25 @@ func ckJSON(value any) json.RawMessage {
 
 func ckInteger(value int64) ckField {
 	return ckField{Type: "INT64", Value: ckJSON(value)}
+}
+
+func (b *cloudKitBackend) lookupRecords(ctx context.Context, names []string) ([]ckRecord, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	request := ckLookupRequest{ZoneID: b.primaryZone()}
+	for _, name := range names {
+		request.Records = append(request.Records, ckLookupDescriptor{RecordName: name})
+	}
+	rawURL, err := b.recordsURL(ctx, "lookup")
+	if err != nil {
+		return nil, err
+	}
+	var response ckResponse
+	if err := b.client.doJSON(ctx, "POST", rawURL, request, &response); err != nil {
+		return nil, err
+	}
+	return response.Records, nil
 }
 
 func (b *cloudKitBackend) query(ctx context.Context, request ckQuery) (ckResponse, error) {
@@ -648,20 +680,43 @@ func (b *cloudKitBackend) assetLock(id string) *sync.Mutex {
 	return lock
 }
 
-func (b *cloudKitBackend) queryAssetRecords(ctx context.Context, assetID string, indices ...string) ([]ckRecord, string, error) {
-	filters := []ckFilter{{Comparator: "EQUALS", FieldName: "recordName", FieldValue: stringValue(assetID)}}
-	for _, index := range indices {
-		response, err := b.assetQuery(ctx, index, "ASCENDING", 0, filters)
+func (b *cloudKitBackend) queryAssetRecords(ctx context.Context, assetID string) ([]ckRecord, string, error) {
+	records, err := b.lookupRecords(ctx, []string{assetID})
+	if err != nil {
+		return nil, "", err
+	}
+	var asset ckRecord
+	for _, record := range records {
+		if record.RecordType == "CPLAsset" && record.RecordName == assetID && !record.Deleted {
+			asset = record
+			break
+		}
+	}
+	if asset.RecordName == "" {
+		return nil, "", nil
+	}
+	masterID := fieldString(asset.Fields["masterRef"])
+	hasMaster := false
+	for _, record := range records {
+		if record.RecordType == "CPLMaster" && record.RecordName == masterID {
+			hasMaster = true
+			break
+		}
+	}
+	if masterID != "" && masterID != assetID && !hasMaster {
+		masters, err := b.lookupRecords(ctx, []string{masterID})
 		if err != nil {
 			return nil, "", err
 		}
-		for _, record := range response.Records {
-			if record.RecordType == "CPLAsset" && record.RecordName == assetID {
-				return response.Records, index, nil
-			}
-		}
+		records = append(records, masters...)
 	}
-	return nil, "", nil
+	index := photosLibraryQuery
+	if fieldBool(asset.Fields["isDeleted"]) {
+		index = photosDeletedQuery
+	} else if fieldBool(asset.Fields["isHidden"]) {
+		index = photosHiddenQuery
+	}
+	return records, index, nil
 }
 
 func (b *cloudKitBackend) AssetURL(ctx context.Context, assetID string, version Version) (string, error) {
@@ -675,25 +730,16 @@ func (b *cloudKitBackend) AssetURL(ctx context.Context, assetID string, version 
 	b.mu.Lock()
 	asset, ok := b.assets[assetID]
 	b.mu.Unlock()
-	if !ok {
-		if _, err := b.Snapshot(ctx); err != nil {
-			return "", err
+	if ok {
+		rawURL := asset.original
+		if version == VersionThumb {
+			rawURL = asset.thumb
 		}
-		b.mu.Lock()
-		asset, ok = b.assets[assetID]
-		b.mu.Unlock()
-		if !ok {
-			return "", fmt.Errorf("asset %q not found", assetID)
+		if rawURL != "" && urlUsable(rawURL, time.Now()) {
+			return rawURL, nil
 		}
 	}
-	rawURL := asset.original
-	if version == VersionThumb {
-		rawURL = asset.thumb
-	}
-	if rawURL != "" && urlUsable(rawURL, time.Now()) {
-		return rawURL, nil
-	}
-	records, index, err := b.queryAssetRecords(ctx, assetID, photosLibraryQuery, photosHiddenQuery, photosDeletedQuery)
+	records, index, err := b.queryAssetRecords(ctx, assetID)
 	if err != nil {
 		return "", err
 	}
@@ -935,7 +981,7 @@ func (b *cloudKitBackend) SetFlag(ctx context.Context, assetID, flag string, val
 	if field == "" {
 		return fmt.Errorf("unknown flag %q", flag)
 	}
-	records, _, err := b.queryAssetRecords(ctx, assetID, photosLibraryQuery, photosHiddenQuery, photosDeletedQuery)
+	records, _, err := b.queryAssetRecords(ctx, assetID)
 	if err != nil {
 		return err
 	}

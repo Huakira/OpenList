@@ -19,6 +19,16 @@ type rawTestBackend struct {
 	assetURLFunc func(string, Version) string
 }
 
+type countingRawBackend struct {
+	rawTestBackend
+	changeCalls atomic.Int32
+}
+
+func (b *countingRawBackend) ChangeToken(context.Context) (string, error) {
+	b.changeCalls.Add(1)
+	return "token", nil
+}
+
 func (b *rawTestBackend) ChangeToken(context.Context) (string, error) { return "token", nil }
 func (b *rawTestBackend) Snapshot(context.Context) (snapshot, error)  { return snapshot{}, nil }
 func (b *rawTestBackend) AssetURL(_ context.Context, _ string, version Version) (string, error) {
@@ -47,6 +57,20 @@ func putReadyAsset(t *testing.T, c *Client) {
 	t.Helper()
 	if err := c.index.PutAsset(assetRecord{ID: "asset", Filename: "a.jpg", Size: 6, Created: time.Now(), Modified: time.Now(), ItemType: "image"}, "ready"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEnsureFreshThrottlesChangeToken(t *testing.T) {
+	backend := &countingRawBackend{}
+	c := newRawTestClient(t, backend)
+	if err := c.ensureFresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ensureFresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := backend.changeCalls.Load(); got != 1 {
+		t.Fatalf("change token calls=%d", got)
 	}
 }
 

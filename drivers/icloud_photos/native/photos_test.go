@@ -55,9 +55,40 @@ func readQuery(t *testing.T, r *http.Request) ckQuery {
 	return query
 }
 
+func readLookup(t *testing.T, r *http.Request) ckLookupRequest {
+	t.Helper()
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/records/lookup") {
+		t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+	}
+	var request ckLookupRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	if request.ZoneID.ZoneName != photosPrimaryZone || request.ZoneID.ZoneType != photosCustomZoneType {
+		t.Fatalf("zone = %#v", request.ZoneID)
+	}
+	return request
+}
+
 func writeRecords(w http.ResponseWriter, response any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func writeLookupRecords(t *testing.T, w http.ResponseWriter, r *http.Request, records []ckRecord) {
+	t.Helper()
+	request := readLookup(t, r)
+	name := ""
+	if len(request.Records) > 0 {
+		name = request.Records[0].RecordName
+	}
+	var matched []ckRecord
+	for _, record := range records {
+		if record.RecordName == name {
+			matched = append(matched, record)
+		}
+	}
+	writeRecords(w, ckResponse{Records: matched})
 }
 
 func queryFilters(q ckQuery) map[string]any {
@@ -80,6 +111,46 @@ func mustJSON(value any) json.RawMessage {
 	}
 	return raw
 }
+func TestQueryAssetRecordsUsesLookup(t *testing.T) {
+	calls := 0
+	backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/records/lookup") {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		var request ckLookupRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request.ZoneID.ZoneName != photosPrimaryZone || request.ZoneID.ZoneType != photosCustomZoneType {
+			t.Fatalf("zone = %#v", request.ZoneID)
+		}
+		calls++
+		switch calls {
+		case 1:
+			if len(request.Records) != 1 || request.Records[0].RecordName != "asset" {
+				t.Fatalf("records = %#v", request.Records)
+			}
+			writeRecords(w, ckResponse{Records: []ckRecord{{RecordName: "asset", RecordType: "CPLAsset", Fields: map[string]ckField{
+				"masterRef": {Type: "REFERENCE", Value: ckJSON(map[string]any{"recordName": "master"})},
+			}}}})
+		case 2:
+			if len(request.Records) != 1 || request.Records[0].RecordName != "master" {
+				t.Fatalf("records = %#v", request.Records)
+			}
+			writeRecords(w, ckResponse{Records: []ckRecord{{RecordName: "master", RecordType: "CPLMaster"}}})
+		default:
+			t.Fatalf("unexpected lookup call %d", calls)
+		}
+	})
+	records, index, err := backend.queryAssetRecords(context.Background(), "asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || index != photosLibraryQuery || len(records) != 2 {
+		t.Fatalf("calls=%d index=%q records=%d", calls, index, len(records))
+	}
+}
+
 func TestTokenSize(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -247,13 +318,26 @@ func TestSnapshotAssetMetadataLivePhoto(t *testing.T) {
 	}
 }
 
+func TestAssetURLColdCacheUsesLookupWithoutSnapshot(t *testing.T) {
+	backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/records/lookup") {
+			t.Fatalf("cold cache must use lookup, got %s", r.URL.Path)
+		}
+		writeLookupRecords(t, w, r, photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, "https://assets.test/new", ""))
+	})
+	backend.assets = make(map[string]cachedAsset)
+	got, err := backend.AssetURL(context.Background(), "a", VersionOriginal)
+	if err != nil || got != "https://assets.test/new" {
+		t.Fatalf("AssetURL() = %q, %v", got, err)
+	}
+}
+
 func TestAssetURLRefreshesOnceNearExpiry(t *testing.T) {
 	var lookups atomic.Int64
 	backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
-		readQuery(t, r)
 		lookups.Add(1)
 		fresh := "https://assets.test/new?e=" + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
-		writeRecords(w, ckResponse{Records: photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, fresh, "https://assets.test/thumb")})
+		writeLookupRecords(t, w, r, photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, fresh, "https://assets.test/thumb"))
 	})
 	stale := "https://assets.test/old?e=" + strconv.FormatInt(time.Now().Add(60*time.Second).Unix(), 10)
 	backend.assets = map[string]cachedAsset{"a": {record: assetRecord{ID: "a"}, original: stale, thumb: stale}}
@@ -279,57 +363,36 @@ func TestAssetURLRefreshesOnceNearExpiry(t *testing.T) {
 			t.Errorf("URL = %q", rawURL)
 		}
 	}
-	if lookups.Load() != 1 {
-		t.Errorf("requery count = %d, want 1", lookups.Load())
+	if lookups.Load() != 2 {
+		t.Errorf("lookup request count = %d, want 2", lookups.Load())
 	}
 }
 
-func TestAssetURLRefreshesFromHiddenAndDeletedIndices(t *testing.T) {
+func TestAssetURLRefreshesFromHiddenAndDeletedRecords(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		index       string
 		wantHidden  bool
 		wantDeleted bool
 	}{
-		{name: "hidden", index: photosHiddenQuery, wantHidden: true},
-		{name: "deleted", index: photosDeletedQuery, wantDeleted: true},
+		{name: "hidden", wantHidden: true},
+		{name: "deleted", wantDeleted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var queries []string
 			fresh := "https://assets.test/" + tc.name
+			records := photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, fresh, "")
+			if tc.wantHidden {
+				records[1].Fields["isHidden"] = integer(1)
+			}
+			if tc.wantDeleted {
+				records[1].Fields["isDeleted"] = integer(1)
+			}
 			backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
-				q := readQuery(t, r)
-				mu.Lock()
-				queries = append(queries, q.Query.RecordType)
-				mu.Unlock()
-				switch {
-				case q.Query.RecordType == photosLibraryQuery:
-					writeRecords(w, ckResponse{})
-				case q.Query.RecordType == tc.index:
-					writeRecords(w, ckResponse{Records: photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, fresh, "")})
-				case q.Query.RecordType == photosHiddenQuery || q.Query.RecordType == photosDeletedQuery:
-					writeRecords(w, ckResponse{})
-				default:
-					t.Errorf("unexpected query index %q", q.Query.RecordType)
-					writeRecords(w, ckResponse{})
-				}
+				writeLookupRecords(t, w, r, records)
 			})
 			backend.assets = map[string]cachedAsset{"a": {record: assetRecord{ID: "a"}, original: "https://assets.test/stale?e=1"}}
 			got, err := backend.AssetURL(context.Background(), "a", VersionOriginal)
 			if err != nil || got != fresh {
 				t.Fatalf("AssetURL() = %q, %v; want %q", got, err, fresh)
-			}
-			mu.Lock()
-			gotQueries := append([]string(nil), queries...)
-			mu.Unlock()
-			wantQueries := []string{photosLibraryQuery}
-			if tc.index == photosDeletedQuery {
-				wantQueries = append(wantQueries, photosHiddenQuery)
-			}
-			wantQueries = append(wantQueries, tc.index)
-			if !reflect.DeepEqual(gotQueries, wantQueries) {
-				t.Errorf("queries = %v, want %v", gotQueries, wantQueries)
 			}
 			backend.mu.Lock()
 			cached := backend.assets["a"]
@@ -352,9 +415,8 @@ func TestInvalidateAssetURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var lookups atomic.Int64
 			backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
-				readQuery(t, r)
 				lookups.Add(1)
-				writeRecords(w, ckResponse{Records: photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, "https://assets.test/new-original", "https://assets.test/new-thumb")})
+				writeLookupRecords(t, w, r, photoFixture("a", "master-a", "a.jpg", "image", 1700000000000, "https://assets.test/new-original", "https://assets.test/new-thumb"))
 			})
 			backend.assets = map[string]cachedAsset{"a": {
 				record:   assetRecord{ID: "a"},
@@ -380,8 +442,8 @@ func TestInvalidateAssetURL(t *testing.T) {
 			if _, err := backend.AssetURL(context.Background(), "a", tc.version); err != nil {
 				t.Fatal(err)
 			}
-			if lookups.Load() != 1 {
-				t.Errorf("lookups = %d, want 1", lookups.Load())
+			if lookups.Load() != 2 {
+				t.Errorf("lookups = %d, want 2", lookups.Load())
 			}
 		})
 	}
@@ -428,16 +490,16 @@ func TestMutationsAndAssetFlags(t *testing.T) {
 			writeRecords(w, map[string]any{"records": []ckRecord{record}})
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/records/lookup") {
+			records := photoFixture("asset", "master", "a.jpg", "image", 1700000000000, "https://assets.test/a", "")
+			records[1].RecordChangeTag = "asset-tag"
+			writeLookupRecords(t, w, r, records)
+			return
+		}
 		q := readQuery(t, r)
 		if q.Query.RecordType == photosAlbumQuery {
 			writeRecords(w, ckResponse{Records: []ckRecord{{RecordName: "album", RecordType: "CPLAlbum", RecordChangeTag: "old-tag",
 				Fields: map[string]ckField{"albumNameEnc": encryptedName("Old"), "albumType": integer(0)}}}})
-			return
-		}
-		if q.Query.RecordType == photosLibraryQuery {
-			records := photoFixture("asset", "master", "a.jpg", "image", 1700000000000, "https://assets.test/a", "")
-			records[1].RecordChangeTag = "asset-tag"
-			writeRecords(w, ckResponse{Records: records})
 			return
 		}
 		t.Errorf("unexpected mutation query %q", q.Query.RecordType)
@@ -482,20 +544,18 @@ func TestMutationsAndAssetFlags(t *testing.T) {
 	}
 }
 
-func TestSetFlagFallsBackToHiddenAndDeletedIndices(t *testing.T) {
+func TestSetFlagUsesLookupForHiddenAndDeletedRecords(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		flag  string
-		index string
 		field string
 		value bool
 	}{
-		{name: "hidden", flag: "hidden", index: photosHiddenQuery, field: "isHidden", value: true},
-		{name: "deleted", flag: "deleted", index: photosDeletedQuery, field: "isDeleted", value: false},
+		{name: "hidden", flag: "hidden", field: "isHidden", value: true},
+		{name: "deleted", flag: "deleted", field: "isDeleted", value: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			var queries []string
 			var modifications []photoModification
 			backend := testBackend(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/records/modify") {
@@ -510,40 +570,22 @@ func TestSetFlagFallsBackToHiddenAndDeletedIndices(t *testing.T) {
 					writeRecords(w, map[string]any{"records": []ckRecord{record}})
 					return
 				}
-				q := readQuery(t, r)
-				mu.Lock()
-				queries = append(queries, q.Query.RecordType)
-				mu.Unlock()
-				switch {
-				case q.Query.RecordType == photosLibraryQuery:
-					writeRecords(w, ckResponse{})
-				case q.Query.RecordType == tc.index:
-					records := photoFixture("asset", "master", "a.jpg", "image", 1700000000000, "https://assets.test/a", "")
-					records[1].RecordChangeTag = "asset-tag"
-					writeRecords(w, ckResponse{Records: records})
-				case q.Query.RecordType == photosHiddenQuery || q.Query.RecordType == photosDeletedQuery:
-					writeRecords(w, ckResponse{})
-				default:
-					t.Errorf("unexpected query index %q", q.Query.RecordType)
-					writeRecords(w, ckResponse{})
+				records := photoFixture("asset", "master", "a.jpg", "image", 1700000000000, "https://assets.test/a", "")
+				records[1].RecordChangeTag = "asset-tag"
+				if tc.name == "hidden" {
+					records[1].Fields["isHidden"] = integer(1)
+				} else {
+					records[1].Fields["isDeleted"] = integer(1)
 				}
+				writeLookupRecords(t, w, r, records)
 			})
 			backend.assets = map[string]cachedAsset{"asset": {record: assetRecord{ID: "asset"}}}
 			if err := backend.SetFlag(context.Background(), "asset", tc.flag, tc.value); err != nil {
 				t.Fatal(err)
 			}
 			mu.Lock()
-			gotQueries := append([]string(nil), queries...)
 			gotModifications := append([]photoModification(nil), modifications...)
 			mu.Unlock()
-			wantQueries := []string{photosLibraryQuery}
-			if tc.index == photosDeletedQuery {
-				wantQueries = append(wantQueries, photosHiddenQuery)
-			}
-			wantQueries = append(wantQueries, tc.index)
-			if !reflect.DeepEqual(gotQueries, wantQueries) {
-				t.Errorf("queries = %v, want %v", gotQueries, wantQueries)
-			}
 			if len(gotModifications) != 1 {
 				t.Fatalf("modifications = %d, want 1", len(gotModifications))
 			}
